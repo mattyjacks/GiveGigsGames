@@ -1,5 +1,5 @@
 /**
- * Compose podcast sentences from 10k+ unique parts + live RPG slots.
+ * Compose podcast sentences from 70k+ unique parts + live RPG slots.
  * Slots: {name} {enemy} {damage} {roll} {hp} {place} {class} {race} {item} {ability} {atkDie} {defDie}
  */
 import {
@@ -87,6 +87,23 @@ function objectBucket(kind) {
   return 'object_enemy';
 }
 
+function activityFragBucket(kind) {
+  switch (kind) {
+    case 'roleplay':
+      return 'frag_roleplay';
+    case 'merchant':
+      return 'frag_merchant';
+    case 'rest':
+      return 'frag_rest';
+    case 'banter':
+    case 'aside':
+    case 'intro':
+      return 'frag_meta';
+    default:
+      return 'frag_combat_color';
+  }
+}
+
 /**
  * Build one unique-feeling sentence for a dialogue event.
  * @param {object} opts
@@ -101,7 +118,9 @@ export function composeSentence({ role = 'dm', tone = 'neutral', kind = 'hit', c
   // Scripted podcast beats: speak the authored hook/prompt, with a light part garnish.
   const scripted = ['roleplay', 'banter', 'merchant', 'rest', 'aside', 'intro', 'scene', 'cliff', 'victory', 'defeat'];
   if (scripted.includes(kind) && ctx.item && String(ctx.item).trim().length > 12) {
+    const activityFrag = pick(PARTS[activityFragBucket(kind)], rng);
     const garnish = [
+      activityFrag,
       pick(PARTS[toneTail(tone)], rng),
       pick(PARTS.reaction, rng),
     ].filter(Boolean).join(' ');
@@ -112,7 +131,7 @@ export function composeSentence({ role = 'dm', tone = 'neutral', kind = 'hit', c
     if (kind === 'merchant' && norm.enemy && !text.includes(norm.enemy)) {
       text = `${norm.enemy} — ${text}`;
     }
-    if (garnish && rng() < 0.45) text = `${text} ${fill(garnish, norm)}`;
+    if (garnish && rng() < 0.55) text = `${text} ${fill(garnish, norm)}`;
     text = text.replace(/\s+/g, ' ').trim();
     if (!/[.!?]$/.test(text)) text += '.';
     return text.charAt(0).toUpperCase() + text.slice(1);
@@ -129,6 +148,10 @@ export function composeSentence({ role = 'dm', tone = 'neutral', kind = 'hit', c
     pick(PARTS[toneTail(tone)], rng),
     pick(PARTS.reaction, rng),
   ].filter(Boolean);
+  // Occasional combat color from the expanded fragment bank
+  if ((kind === 'hit' || kind === 'kill' || kind === 'miss' || kind === 'hurt') && rng() < 0.35) {
+    parts.splice(3, 0, pick(PARTS.frag_combat_color, rng));
+  }
 
   const raw = parts.join(' ');
   let text = fill(raw, norm);
