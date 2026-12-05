@@ -97,6 +97,27 @@ function objectBucket(kind) {
  * @param {function} opts.rng
  */
 export function composeSentence({ role = 'dm', tone = 'neutral', kind = 'hit', ctx = {}, rng = Math.random }) {
+  const norm = normalizeCtx(ctx);
+  // Scripted podcast beats: speak the authored hook/prompt, with a light part garnish.
+  const scripted = ['roleplay', 'banter', 'merchant', 'rest', 'aside', 'intro', 'scene', 'cliff', 'victory', 'defeat'];
+  if (scripted.includes(kind) && ctx.item && String(ctx.item).trim().length > 12) {
+    const garnish = [
+      pick(PARTS[toneTail(tone)], rng),
+      pick(PARTS.reaction, rng),
+    ].filter(Boolean).join(' ');
+    let text = String(ctx.item).trim();
+    if (norm.name && !text.includes(norm.name) && (kind === 'roleplay' || kind === 'banter' || kind === 'rest')) {
+      text = `${norm.name}: ${text}`;
+    }
+    if (kind === 'merchant' && norm.enemy && !text.includes(norm.enemy)) {
+      text = `${norm.enemy} — ${text}`;
+    }
+    if (garnish && rng() < 0.45) text = `${text} ${fill(garnish, norm)}`;
+    text = text.replace(/\s+/g, ' ').trim();
+    if (!/[.!?]$/.test(text)) text += '.';
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
   const leadBucket = role === 'player' ? 'lead_player' : 'lead_dm';
   const parts = [
     pick(PARTS[leadBucket], rng),
@@ -110,9 +131,9 @@ export function composeSentence({ role = 'dm', tone = 'neutral', kind = 'hit', c
   ].filter(Boolean);
 
   const raw = parts.join(' ');
-  let text = fill(raw, normalizeCtx(ctx));
+  let text = fill(raw, norm);
   // Ensure critical live facts appear even if random parts omitted them.
-  text = ensureFacts(text, kind, normalizeCtx(ctx), tone);
+  text = ensureFacts(text, kind, norm, tone);
   // Normalize punctuation / casing lightly
   text = text.replace(/\s+([,.!])/g, '$1').replace(/\s+/g, ' ').trim();
   if (!/[.!?]$/.test(text)) text += '.';
