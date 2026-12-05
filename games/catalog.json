@@ -1860,6 +1860,7 @@
       "slug": "gravegain-rpg-podcast-bot",
       "updatedAt": "2026-12-05T04:45:00.000Z",
       "title": "GraveGain RPG Podcast Bot",
+      "capsule": "images/capsules/gravegain-rpg-podcast-bot.webp",
       "description": "Automatic or custom Compact d6 actual-play podcast with combat, roleplay, meta-banter, merchants, and rest activities. Kokoro voices, necromantic-relay main quest, side quests, manual control.",
       "genre": "RPG",
       "tags": [
