@@ -77,15 +77,17 @@ function eventToSentence(event, tone) {
 }
 
 export function createPodcastSession({
-  onLine, onStatus, onCast, onQuests, onAwaiting, onDone, onError,
+  onLine, onStatus, onCast, onQuests, onAwaiting, onDone, onError, onPlayback,
 } = {}) {
   let stopped = true;
   let live = null;
   let audioCtx = null;
+  let analyser = null;
   let speakQueue = [];
   let speaking = false;
   let nextPrefetch = null;
   let settingsRef = null;
+  let playbackWatch = null;
 
   function status(message, detail) {
     onStatus?.({
@@ -100,9 +102,43 @@ export function createPodcastSession({
     if (!audioCtx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       audioCtx = new AC();
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.72;
+      analyser.connect(audioCtx.destination);
     }
     if (audioCtx.state === 'suspended') await audioCtx.resume();
     return audioCtx;
+  }
+
+  function clearPlaybackWatch() {
+    if (playbackWatch) {
+      clearInterval(playbackWatch);
+      playbackWatch = null;
+    }
+  }
+
+  function watchPlayback(duration) {
+    clearPlaybackWatch();
+    const started = performance.now();
+    onPlayback?.({
+      state: 'playing',
+      elapsed: 0,
+      duration: duration || 0,
+      analyser,
+      queueLeft: speakQueue.length,
+    });
+    playbackWatch = setInterval(() => {
+      const elapsed = Math.min(duration || 0, (performance.now() - started) / 1000);
+      onPlayback?.({
+        state: 'playing',
+        elapsed,
+        duration: duration || 0,
+        analyser,
+        queueLeft: speakQueue.length,
+      });
+      if (duration && elapsed >= duration) clearPlaybackWatch();
+    }, 80);
   }
 
   async function warmTts() {
@@ -143,28 +179,49 @@ export function createPodcastSession({
             : live.cast.party.find((p) => p.id === packet.event.speakerId),
           queueLeft: speakQueue.length,
         });
-        status('Speaking', packet.text);
+        status('Speaking', `${speakQueue.length} lines queued`);
+        onPlayback?.({
+          state: 'buffering',
+          elapsed: 0,
+          duration: 0,
+          analyser,
+          queueLeft: speakQueue.length,
+        });
 
         const ctx = await ensureAudio();
         const key = `${packet.event.voice}::${packet.text}`;
         try {
           if (nextPrefetch?.key === key) await nextPrefetch.job;
-          await GGG_KOKORO.speak(packet.text, {
+          const play = await GGG_KOKORO.speak(packet.text, {
             voice: packet.event.voice,
             cacheKey: key,
             audioContext: ctx,
+            destination: analyser || undefined,
             volume: 1,
             prefetchNext: speakQueue[0]
               ? { text: speakQueue[0].text, voice: speakQueue[0].event.voice }
               : null,
-          }).then((play) => play.ended);
+          });
+          watchPlayback(play.duration || 0);
+          await play.ended;
+          clearPlaybackWatch();
+          onPlayback?.({
+            state: speakQueue.length ? 'buffering' : 'idle',
+            elapsed: play.duration || 0,
+            duration: play.duration || 0,
+            analyser,
+            queueLeft: speakQueue.length,
+          });
         } catch (err) {
+          clearPlaybackWatch();
           onError?.(err);
+          onPlayback?.({ state: 'error', elapsed: 0, duration: 0, analyser, queueLeft: speakQueue.length });
           await new Promise((r) => setTimeout(r, 350));
         }
       }
     } finally {
       speaking = false;
+      clearPlaybackWatch();
     }
   }
 
@@ -240,10 +297,13 @@ export function createPodcastSession({
     },
     stop() {
       stopped = true;
+      clearPlaybackWatch();
       GGG_KOKORO.stop?.();
       speakQueue = [];
+      onPlayback?.({ state: 'stopped', elapsed: 0, duration: 0, analyser, queueLeft: 0 });
       status('Stopped', '');
     },
+    getAnalyser: () => analyser,
     async manual(action, payload) {
       if (!live || !live.isAwaiting()) return { ok: false };
       const result = live.respondManual(action, payload || {});
