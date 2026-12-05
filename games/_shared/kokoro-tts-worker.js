@@ -7,13 +7,15 @@ const CDN = 'https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/+esm';
 /** @type {import('kokoro-js').KokoroTTS | null} */
 let tts = null;
 let ready = false;
+/** @type {{ device: string, dtype: string } | null} */
+let backend = null;
 
 self.onmessage = async (event) => {
   const msg = event.data || {};
   try {
     if (msg.type === 'init') {
       if (ready && tts) {
-        self.postMessage({ type: 'ready', voices: listVoiceIds() });
+        self.postMessage({ type: 'ready', voices: listVoiceIds(), backend });
         return;
       }
       self.postMessage({ type: 'status', status: 'loading', detail: 'Downloading Kokoro 82M…' });
@@ -22,11 +24,38 @@ self.onmessage = async (event) => {
       if (!KokoroTTS?.from_pretrained) {
         throw new Error('kokoro-js did not export KokoroTTS.from_pretrained');
       }
-      const dtype = msg.dtype || 'q8';
-      const device = msg.device || 'wasm';
-      tts = await KokoroTTS.from_pretrained(msg.modelId || MODEL_ID, { dtype, device });
+
+      const modelId = msg.modelId || MODEL_ID;
+      const requested = msg.device || 'auto';
+      const preferWebgpu = requested === 'auto' || requested === 'webgpu';
+
+      // WebGPU + fp32 is ~10–20× faster than WASM q8 for generation.
+      if (preferWebgpu) {
+        try {
+          self.postMessage({ type: 'status', status: 'loading', detail: 'Trying WebGPU (fast path)…' });
+          tts = await KokoroTTS.from_pretrained(modelId, { dtype: 'fp32', device: 'webgpu' });
+          backend = { device: 'webgpu', dtype: 'fp32' };
+        } catch (err) {
+          tts = null;
+          backend = null;
+          if (requested === 'webgpu') throw err;
+          self.postMessage({
+            type: 'status',
+            status: 'loading',
+            detail: `WebGPU unavailable (${err?.message || err}); falling back to WASM…`,
+          });
+        }
+      }
+
+      if (!tts) {
+        const dtype = msg.dtype || 'q8';
+        self.postMessage({ type: 'status', status: 'loading', detail: `Loading WASM ${dtype}…` });
+        tts = await KokoroTTS.from_pretrained(modelId, { dtype, device: 'wasm' });
+        backend = { device: 'wasm', dtype };
+      }
+
       ready = true;
-      self.postMessage({ type: 'ready', voices: listVoiceIds() });
+      self.postMessage({ type: 'ready', voices: listVoiceIds(), backend });
       return;
     }
 
@@ -42,14 +71,14 @@ self.onmessage = async (event) => {
       if (!samples) throw new Error('Kokoro returned no audio samples');
       const copy = samples instanceof Float32Array ? samples : new Float32Array(samples);
       self.postMessage(
-        { type: 'audio', id: msg.id, sampleRate, samples: copy, voice, text },
+        { type: 'audio', id: msg.id, sampleRate, samples: copy, voice, text, backend },
         [copy.buffer],
       );
       return;
     }
 
     if (msg.type === 'list') {
-      self.postMessage({ type: 'voices', voices: listVoiceIds() });
+      self.postMessage({ type: 'voices', voices: listVoiceIds(), backend });
     }
   } catch (err) {
     self.postMessage({

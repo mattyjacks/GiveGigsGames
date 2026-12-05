@@ -14,6 +14,11 @@ const $ = (id) => document.getElementById(id);
 const settings = loadSettings();
 let selectedTargetId = null;
 let manualArmed = !!settings.manualAll;
+let followTranscript = true;
+let ignoreTranscriptScroll = false;
+let vizRaf = 0;
+let vizAnalyser = null;
+let vizData = null;
 
 const ui = {
   setup: $('setup'),
@@ -36,6 +41,7 @@ const ui = {
   btnRules: $('btn-rules'),
   btnQuests: $('btn-quests'),
   btnToggleManual: $('btn-toggle-manual'),
+  btnFollow: $('btn-follow'),
   episodeTitle: $('episode-title'),
   episodeMeta: $('episode-meta'),
   castStrip: $('cast-strip'),
@@ -53,7 +59,20 @@ const ui = {
   rulesBody: $('rules-body'),
   questsDialog: $('quests-dialog'),
   questsBody: $('quests-body'),
+  viz: $('viz'),
+  playerState: $('player-state'),
+  progressFill: $('progress-fill'),
+  timeElapsed: $('time-elapsed'),
+  timeTotal: $('time-total'),
+  queueLeft: $('queue-left'),
 };
+
+function fmtTime(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
 
 function setMode(mode) {
   settings.mode = mode;
@@ -120,8 +139,6 @@ function renderPartyBuilder() {
 function renderQuestPickers() {
   const catalog = getQuestCatalog();
   ui.mainQuest.innerHTML = '';
-  const mains = [catalog.main, ...catalog.sides.filter(() => false)];
-  // Main quest selector: prefer true mains; include necromantic_relay always
   const mainOptions = Object.values(catalog.all || { [catalog.main.id]: catalog.main })
     .filter((q) => q.type === 'main');
   for (const q of (mainOptions.length ? mainOptions : [catalog.main])) {
@@ -230,24 +247,119 @@ function showManual(awaiting, cast) {
   }
 }
 
-function appendTranscript(who, text) {
+function appendTranscript(who, text, kind) {
+  ui.transcript.querySelectorAll('.live').forEach((el) => el.classList.remove('live'));
   const li = document.createElement('li');
-  li.innerHTML = `<span class="who">${who}</span>${text}`;
-  ui.transcript.prepend(li);
-  while (ui.transcript.children.length > 80) ui.transcript.lastChild.remove();
+  li.className = 'live';
+  li.innerHTML = `<span class="who">${who}</span><span class="kind">${kind || ''}</span><span class="body">${text}</span>`;
+  ui.transcript.appendChild(li);
+  while (ui.transcript.children.length > 120) ui.transcript.firstChild.remove();
+  if (followTranscript) {
+    // Scroll the transcript pane only — avoid page jump that crops the player.
+    ignoreTranscriptScroll = true;
+    ui.transcript.scrollTop = ui.transcript.scrollHeight;
+    requestAnimationFrame(() => { ignoreTranscriptScroll = false; });
+  }
+}
+
+function setPlayerBadge(state) {
+  const map = {
+    loading: 'LOADING',
+    buffering: 'BUFFERING',
+    playing: 'PLAYING',
+    idle: 'IDLE',
+    stopped: 'STOPPED',
+    error: 'ERROR',
+    manual: 'MANUAL',
+  };
+  ui.playerState.textContent = map[state] || String(state || '—').toUpperCase();
+  ui.playerState.dataset.state = state || '';
+  ui.studio.classList.toggle('is-playing', state === 'playing');
+  ui.studio.classList.toggle('is-buffering', state === 'buffering' || state === 'loading');
+}
+
+function drawIdleViz(ctx, w, h, t) {
+  const bars = 36;
+  const gap = 3;
+  const bw = (w - gap * (bars - 1)) / bars;
+  ctx.clearRect(0, 0, w, h);
+  for (let i = 0; i < bars; i++) {
+    const wave = 0.22 + 0.12 * Math.sin(t / 420 + i * 0.35);
+    const bh = h * wave;
+    const x = i * (bw + gap);
+    const y = (h - bh) / 2;
+    const g = ctx.createLinearGradient(0, y, 0, y + bh);
+    g.addColorStop(0, 'rgba(58,166,160,0.35)');
+    g.addColorStop(1, 'rgba(217,119,69,0.25)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x, y, bw, bh);
+  }
+}
+
+function startVizLoop() {
+  cancelAnimationFrame(vizRaf);
+  const canvas = ui.viz;
+  const ctx = canvas.getContext('2d');
+  const resize = () => {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.max(320, Math.floor(rect.width * dpr));
+    canvas.height = Math.max(100, Math.floor(rect.height * dpr));
+  };
+  resize();
+  window.addEventListener('resize', resize, { passive: true });
+
+  const tick = (t) => {
+    const w = canvas.width;
+    const h = canvas.height;
+    if (vizAnalyser) {
+      if (!vizData || vizData.length !== vizAnalyser.frequencyBinCount) {
+        vizData = new Uint8Array(vizAnalyser.frequencyBinCount);
+      }
+      vizAnalyser.getByteFrequencyData(vizData);
+      const bars = 40;
+      const gap = 3 * (window.devicePixelRatio || 1);
+      const bw = (w - gap * (bars - 1)) / bars;
+      ctx.clearRect(0, 0, w, h);
+      for (let i = 0; i < bars; i++) {
+        const idx = Math.floor((i / bars) * vizData.length * 0.72);
+        const v = vizData[idx] / 255;
+        const bh = Math.max(h * 0.08, v * h * 0.92);
+        const x = i * (bw + gap);
+        const y = (h - bh) / 2;
+        const g = ctx.createLinearGradient(0, y, 0, y + bh);
+        g.addColorStop(0, 'rgba(232,220,200,0.95)');
+        g.addColorStop(0.45, 'rgba(58,166,160,0.9)');
+        g.addColorStop(1, 'rgba(217,119,69,0.75)');
+        ctx.fillStyle = g;
+        ctx.fillRect(x, y, bw, bh);
+      }
+    } else {
+      drawIdleViz(ctx, w, h, t);
+    }
+    vizRaf = requestAnimationFrame(tick);
+  };
+  vizRaf = requestAnimationFrame(tick);
+}
+
+function stopVizLoop() {
+  cancelAnimationFrame(vizRaf);
+  vizRaf = 0;
+  vizAnalyser = null;
 }
 
 const podcast = createPodcastSession({
   onStatus: ({ message, detail }) => {
-    ui.bootStatus.textContent = detail ? `${message} — ${detail}` : message;
-    ui.episodeMeta.textContent = detail ? `${message} · ${detail}` : message;
+    const short = detail && detail.length < 80 ? `${message} · ${detail}` : message;
+    ui.bootStatus.textContent = short;
+    ui.episodeMeta.textContent = short;
   },
   onCast: renderCast,
   onQuests: (q) => {
     renderQuests(q);
     ui.episodeTitle.textContent = q?.main?.title || 'Table Noise';
   },
-  onLine: ({ text, event, speaker }) => {
+  onLine: ({ text, event, speaker, queueLeft }) => {
     const who = speaker?.name || (event.role === 'dm' ? 'DM' : 'Player');
     ui.speakerLabel.textContent = `${who} · ${event.voice || ''} · ${event.kind || ''}`;
     ui.lineText.textContent = text;
@@ -258,17 +370,35 @@ const podcast = createPodcastSession({
       event.roll != null && `roll ${event.roll}`,
       event.damage && `${event.damage} dmg`,
     ].filter(Boolean).join(' · ');
-    appendTranscript(who, text);
+    ui.queueLeft.textContent = `Queue ${queueLeft ?? 0}`;
+    appendTranscript(who, text, event.kind || '');
   },
-  onAwaiting: showManual,
+  onPlayback: ({ state, elapsed, duration, analyser, queueLeft }) => {
+    if (analyser) vizAnalyser = analyser;
+    setPlayerBadge(state);
+    const dur = duration || 0;
+    const el = elapsed || 0;
+    ui.timeElapsed.textContent = fmtTime(el);
+    ui.timeTotal.textContent = fmtTime(dur);
+    ui.progressFill.style.width = dur > 0 ? `${Math.min(100, (el / dur) * 100)}%` : state === 'buffering' ? '8%' : '0%';
+    if (queueLeft != null) ui.queueLeft.textContent = `Queue ${queueLeft}`;
+  },
+  onAwaiting: (awaiting, cast) => {
+    showManual(awaiting, cast);
+    if (awaiting) setPlayerBadge('manual');
+  },
   onDone: () => {
     ui.btnStart.disabled = false;
     ui.manualBar.classList.add('hidden');
+    setPlayerBadge('idle');
     ui.bootStatus.textContent = 'Episode finished. Start another when ready.';
+    ui.episodeMeta.textContent = 'Episode finished';
   },
   onError: (err) => {
     console.error(err);
+    setPlayerBadge('error');
     ui.bootStatus.textContent = `TTS/error: ${err?.message || err}`;
+    ui.episodeMeta.textContent = `Error · ${err?.message || err}`;
   },
 });
 
@@ -279,6 +409,34 @@ ui.manualAll.checked = !!settings.manualAll;
 ui.sideCount.value = settings.sideQuestCount ?? 3;
 ui.dmName.value = settings.custom?.dmName || 'Dungeon Master';
 
+ui.btnFollow.addEventListener('click', () => {
+  followTranscript = !followTranscript;
+  ui.btnFollow.classList.toggle('active', followTranscript);
+  ui.btnFollow.setAttribute('aria-pressed', followTranscript ? 'true' : 'false');
+});
+
+ui.transcript.addEventListener('scroll', () => {
+  if (ignoreTranscriptScroll) return;
+  const nearBottom = ui.transcript.scrollHeight - ui.transcript.scrollTop - ui.transcript.clientHeight < 48;
+  if (!nearBottom && followTranscript) {
+    followTranscript = false;
+    ui.btnFollow.classList.remove('active');
+    ui.btnFollow.setAttribute('aria-pressed', 'false');
+  }
+});
+// Only treat intentional user gestures as unfollow signals.
+for (const evt of ['wheel', 'touchmove', 'pointerdown']) {
+  ui.transcript.addEventListener(evt, () => {
+    if (!followTranscript) return;
+    const nearBottom = ui.transcript.scrollHeight - ui.transcript.scrollTop - ui.transcript.clientHeight < 48;
+    if (!nearBottom) {
+      followTranscript = false;
+      ui.btnFollow.classList.remove('active');
+      ui.btnFollow.setAttribute('aria-pressed', 'false');
+    }
+  }, { passive: true });
+}
+
 ui.btnStart.addEventListener('click', async () => {
   readSettingsFromForm();
   manualArmed = settings.manualAll;
@@ -286,12 +444,21 @@ ui.btnStart.addEventListener('click', async () => {
   ui.setup.classList.add('hidden');
   ui.studio.classList.remove('hidden');
   ui.transcript.innerHTML = '';
+  ui.lineText.textContent = 'Loading Kokoro voice model… first run can take a minute.';
+  ui.speakerLabel.textContent = 'Engine';
+  ui.lineMeta.textContent = 'Shared catalog TTS — downloads once, then cached.';
+  setPlayerBadge('loading');
+  ui.progressFill.style.width = '12%';
   ui.btnStart.disabled = true;
+  startVizLoop();
+  ui.studio.scrollIntoView({ behavior: 'smooth', block: 'start' });
   await podcast.start(settings);
 });
 
 ui.btnStop.addEventListener('click', () => {
   podcast.stop();
+  stopVizLoop();
+  setPlayerBadge('stopped');
   ui.btnStart.disabled = false;
   ui.setup.classList.remove('hidden');
   ui.manualBar.classList.add('hidden');
@@ -334,7 +501,6 @@ ui.btnQuests.addEventListener('click', () => {
   ui.questsDialog.showModal();
 });
 
-// Init builders once Kokoro API is present (script may load slightly later via game-select).
 function initBuilders() {
   fillVoiceSelect(ui.dmVoice, settings.custom?.dmVoice || '');
   renderPartyBuilder();
@@ -344,7 +510,27 @@ function initBuilders() {
   ui.bootStatus.textContent = `Ready · ${info.partCount} phrase parts · ridiculous combinations online`;
 }
 
+function warmKokoroInBackground() {
+  if (!GGG_KOKORO?.ensureReady) return;
+  ui.bootStatus.textContent = 'Warming Kokoro (WebGPU preferred)…';
+  GGG_KOKORO.ensureReady({ device: 'auto' })
+    .then(() => {
+      const backend = GGG_KOKORO.getBackend?.();
+      const info = getPhraseInfo();
+      const be = backend ? `${backend.device}/${backend.dtype}` : 'ready';
+      ui.bootStatus.textContent = `Ready · Kokoro ${be} · ${info.partCount} phrase parts`;
+    })
+    .catch((err) => {
+      ui.bootStatus.textContent = `Kokoro warm failed — will retry on Start. ${err?.message || err}`;
+    });
+}
+
 initBuilders();
-document.addEventListener('ggg-kokoro-ready-api', initBuilders);
-// Warm voice list if module already set global
-if (window.GGG_KOKORO) initBuilders();
+document.addEventListener('ggg-kokoro-ready-api', () => {
+  initBuilders();
+  warmKokoroInBackground();
+});
+if (window.GGG_KOKORO) {
+  initBuilders();
+  warmKokoroInBackground();
+}

@@ -188,7 +188,9 @@ export function createSession(options = {}) {
         kind: 'intro', role: 'player', speakerId: pc.id, voice: pc.voice,
         tone, name: pc.name, className: pc.className, raceName: pc.raceName,
         hp: pc.hp, place: 'Crash Flats', questTitle: bundle.main.title,
-        item: pc.control === 'manual' ? 'Manual control armed' : 'Auto-pilot',
+        item: pc.control === 'manual'
+          ? `${pc.name} checking in — ${pc.raceName} ${pc.className}, manual control armed, ready for ${bundle.main.title}.`
+          : `${pc.name} checking in — ${pc.raceName} ${pc.className}, riding auto until someone grabs the dice.`,
       });
     }
     pushEvent(session, {
