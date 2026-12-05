@@ -15,6 +15,7 @@ const settings = loadSettings();
 let selectedTargetId = null;
 let manualArmed = !!settings.manualAll;
 let followTranscript = true;
+let ignoreTranscriptScroll = false;
 let vizRaf = 0;
 let vizAnalyser = null;
 let vizData = null;
@@ -255,7 +256,9 @@ function appendTranscript(who, text, kind) {
   while (ui.transcript.children.length > 120) ui.transcript.firstChild.remove();
   if (followTranscript) {
     // Scroll the transcript pane only — avoid page jump that crops the player.
+    ignoreTranscriptScroll = true;
     ui.transcript.scrollTop = ui.transcript.scrollHeight;
+    requestAnimationFrame(() => { ignoreTranscriptScroll = false; });
   }
 }
 
@@ -413,6 +416,7 @@ ui.btnFollow.addEventListener('click', () => {
 });
 
 ui.transcript.addEventListener('scroll', () => {
+  if (ignoreTranscriptScroll) return;
   const nearBottom = ui.transcript.scrollHeight - ui.transcript.scrollTop - ui.transcript.clientHeight < 48;
   if (!nearBottom && followTranscript) {
     followTranscript = false;
@@ -420,6 +424,18 @@ ui.transcript.addEventListener('scroll', () => {
     ui.btnFollow.setAttribute('aria-pressed', 'false');
   }
 });
+// Only treat intentional user gestures as unfollow signals.
+for (const evt of ['wheel', 'touchmove', 'pointerdown']) {
+  ui.transcript.addEventListener(evt, () => {
+    if (!followTranscript) return;
+    const nearBottom = ui.transcript.scrollHeight - ui.transcript.scrollTop - ui.transcript.clientHeight < 48;
+    if (!nearBottom) {
+      followTranscript = false;
+      ui.btnFollow.classList.remove('active');
+      ui.btnFollow.setAttribute('aria-pressed', 'false');
+    }
+  }, { passive: true });
+}
 
 ui.btnStart.addEventListener('click', async () => {
   readSettingsFromForm();

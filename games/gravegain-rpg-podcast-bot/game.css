@@ -329,7 +329,8 @@ select, input[type="text"], input[type="number"] {
   padding: 0.25rem 0.75rem 0.75rem;
   max-height: min(42vh, 340px);
   overflow: auto;
-  scroll-behavior: smooth;
+  /* Keep instant scrollTop updates so Follow isn't tripped by smooth-scroll events. */
+  scroll-behavior: auto;
 }
 .transcript li {
   padding: 0.65rem 0.15rem;
