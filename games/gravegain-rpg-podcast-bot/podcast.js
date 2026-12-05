@@ -85,9 +85,24 @@ export function createPodcastSession({
   let analyser = null;
   let speakQueue = [];
   let speaking = false;
-  let nextPrefetch = null;
   let settingsRef = null;
   let playbackWatch = null;
+  const SPEECH_SPEED = GGG_KOKORO?.DEFAULT_SPEED || 1.18;
+  const PREFETCH_DEPTH = 4;
+
+  function lineKey(packet) {
+    return `${packet.event.voice}::${SPEECH_SPEED.toFixed(2)}::${packet.text}`;
+  }
+
+  function kickPrefetch() {
+    const ahead = speakQueue.slice(0, PREFETCH_DEPTH).map((packet) => ({
+      text: packet.text,
+      voice: packet.event.voice,
+      speed: SPEECH_SPEED,
+      cacheKey: lineKey(packet),
+    }));
+    GGG_KOKORO.prefetchAhead?.(ahead, { depth: PREFETCH_DEPTH, speed: SPEECH_SPEED });
+  }
 
   function status(message, detail) {
     onStatus?.({
@@ -142,9 +157,13 @@ export function createPodcastSession({
   }
 
   async function warmTts() {
-    status('Loading Kokoro 82M…', 'Shared model — downloads once, then cached.');
-    await GGG_KOKORO.ensureReady({ dtype: 'q8', device: 'wasm' });
-    status('Kokoro ready', GGG_KOKORO.getStatus());
+    status('Loading Kokoro 82M…', 'Preferring WebGPU for fast speech; WASM fallback if needed.');
+    await GGG_KOKORO.ensureReady({ device: 'auto' });
+    const backend = GGG_KOKORO.getBackend?.();
+    const detail = backend
+      ? `${backend.device}/${backend.dtype}`
+      : (GGG_KOKORO.getStatusDetail?.() || GGG_KOKORO.getStatus());
+    status('Kokoro ready', detail);
   }
 
   function enqueueEvents(events, tone) {
@@ -152,6 +171,7 @@ export function createPodcastSession({
       const text = eventToSentence(event, tone);
       speakQueue.push({ event, text });
     }
+    kickPrefetch();
   }
 
   async function drainSpeech() {
@@ -160,16 +180,7 @@ export function createPodcastSession({
     try {
       while (!stopped && speakQueue.length) {
         const packet = speakQueue.shift();
-        // Prefetch the next queued line before/while speaking this one
-        if (speakQueue.length) {
-          const n = speakQueue[0];
-          nextPrefetch = {
-            key: `${n.event.voice}::${n.text}`,
-            job: GGG_KOKORO.prefetch(n.text, { voice: n.event.voice, cacheKey: `${n.event.voice}::${n.text}` }),
-          };
-        } else {
-          nextPrefetch = null;
-        }
+        kickPrefetch();
 
         onLine?.({
           text: packet.text,
@@ -189,18 +200,21 @@ export function createPodcastSession({
         });
 
         const ctx = await ensureAudio();
-        const key = `${packet.event.voice}::${packet.text}`;
+        const key = lineKey(packet);
         try {
-          if (nextPrefetch?.key === key) await nextPrefetch.job;
           const play = await GGG_KOKORO.speak(packet.text, {
             voice: packet.event.voice,
+            speed: SPEECH_SPEED,
             cacheKey: key,
             audioContext: ctx,
             destination: analyser || undefined,
             volume: 1,
-            prefetchNext: speakQueue[0]
-              ? { text: speakQueue[0].text, voice: speakQueue[0].event.voice }
-              : null,
+            prefetchAhead: speakQueue.slice(0, PREFETCH_DEPTH).map((p) => ({
+              text: p.text,
+              voice: p.event.voice,
+              speed: SPEECH_SPEED,
+              cacheKey: lineKey(p),
+            })),
           });
           watchPlayback(play.duration || 0);
           await play.ended;
@@ -216,7 +230,7 @@ export function createPodcastSession({
           clearPlaybackWatch();
           onError?.(err);
           onPlayback?.({ state: 'error', elapsed: 0, duration: 0, analyser, queueLeft: speakQueue.length });
-          await new Promise((r) => setTimeout(r, 350));
+          await new Promise((r) => setTimeout(r, 200));
         }
       }
     } finally {

@@ -510,6 +510,27 @@ function initBuilders() {
   ui.bootStatus.textContent = `Ready · ${info.partCount} phrase parts · ridiculous combinations online`;
 }
 
+function warmKokoroInBackground() {
+  if (!GGG_KOKORO?.ensureReady) return;
+  ui.bootStatus.textContent = 'Warming Kokoro (WebGPU preferred)…';
+  GGG_KOKORO.ensureReady({ device: 'auto' })
+    .then(() => {
+      const backend = GGG_KOKORO.getBackend?.();
+      const info = getPhraseInfo();
+      const be = backend ? `${backend.device}/${backend.dtype}` : 'ready';
+      ui.bootStatus.textContent = `Ready · Kokoro ${be} · ${info.partCount} phrase parts`;
+    })
+    .catch((err) => {
+      ui.bootStatus.textContent = `Kokoro warm failed — will retry on Start. ${err?.message || err}`;
+    });
+}
+
 initBuilders();
-document.addEventListener('ggg-kokoro-ready-api', initBuilders);
-if (window.GGG_KOKORO) initBuilders();
+document.addEventListener('ggg-kokoro-ready-api', () => {
+  initBuilders();
+  warmKokoroInBackground();
+});
+if (window.GGG_KOKORO) {
+  initBuilders();
+  warmKokoroInBackground();
+}

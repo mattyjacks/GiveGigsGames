@@ -52,9 +52,12 @@
   let lastError = null;
   let voices = VOICES.slice();
   let nextJobId = 1;
+  let backend = null; // { device, dtype }
   const pending = new Map();
   const prefetchCache = new Map();
-  const MAX_PREFETCH = 8;
+  const MAX_PREFETCH = 24;
+  /** Default speak/generate rate — slightly brisk for tighter podcast pacing. */
+  const DEFAULT_SPEED = 1.18;
 
   let audioCtx = null;
   let activeSources = new Set();
@@ -94,21 +97,28 @@
       const msg = event.data || {};
       if (msg.type === 'status') {
         status = msg.status || status;
+        if (msg.detail) {
+          lastError = null;
+          api._lastStatusDetail = msg.detail;
+        }
         return;
       }
       if (msg.type === 'ready') {
         status = 'ready';
         if (Array.isArray(msg.voices) && msg.voices.length) voices = msg.voices;
+        if (msg.backend) backend = msg.backend;
         return;
       }
       if (msg.type === 'voices' && Array.isArray(msg.voices)) {
         voices = msg.voices;
+        if (msg.backend) backend = msg.backend;
         return;
       }
       if (msg.type === 'audio') {
         const job = pending.get(msg.id);
         if (!job) return;
         pending.delete(msg.id);
+        if (msg.backend) backend = msg.backend;
         job.resolve({
           sampleRate: msg.sampleRate || 24000,
           samples: msg.samples,
@@ -141,6 +151,9 @@
     if (status === 'ready') return Promise.resolve(api);
     if (initPromise) return initPromise;
     status = 'loading';
+    // Prefer WebGPU (fp32) automatically — WASM q8 is much slower for live speech.
+    const device = opts.device || 'auto';
+    const dtype = opts.dtype || (device === 'wasm' ? 'q8' : undefined);
     initPromise = new Promise((resolve, reject) => {
       const w = ensureWorker();
       const onMsg = (event) => {
@@ -148,6 +161,8 @@
         if (msg.type === 'ready') {
           w.removeEventListener('message', onMsg);
           status = 'ready';
+          if (msg.backend) backend = msg.backend;
+          if (Array.isArray(msg.voices) && msg.voices.length) voices = msg.voices;
           resolve(api);
         } else if (msg.type === 'error' && !msg.id) {
           w.removeEventListener('message', onMsg);
@@ -160,8 +175,8 @@
       w.postMessage({
         type: 'init',
         modelId: opts.modelId || MODEL_ID,
-        dtype: opts.dtype || 'q8',
-        device: opts.device || 'wasm',
+        dtype,
+        device,
       });
     }).catch((err) => {
       lastError = err?.message || String(err);
@@ -176,7 +191,8 @@
     const cleaned = String(text || '').trim();
     if (!cleaned) return Promise.reject(new Error('Empty TTS text'));
     const voice = resolveVoice(opts.voice);
-    const cacheKey = opts.cacheKey || `${voice}::${cleaned}`;
+    const speed = typeof opts.speed === 'number' ? opts.speed : DEFAULT_SPEED;
+    const cacheKey = opts.cacheKey || `${voice}::${speed.toFixed(2)}::${cleaned}`;
     if (opts.useCache !== false && prefetchCache.has(cacheKey)) {
       return Promise.resolve(prefetchCache.get(cacheKey));
     }
@@ -188,7 +204,7 @@
         id,
         text: cleaned,
         voice,
-        speed: opts.speed || 1,
+        speed,
       });
     })).then((result) => {
       if (opts.useCache !== false) {
@@ -205,11 +221,26 @@
   function prefetch(text, opts = {}) {
     const voice = resolveVoice(opts.voice);
     const cleaned = String(text || '').trim();
-    const cacheKey = opts.cacheKey || `${voice}::${cleaned}`;
+    const speed = typeof opts.speed === 'number' ? opts.speed : DEFAULT_SPEED;
+    const cacheKey = opts.cacheKey || `${voice}::${speed.toFixed(2)}::${cleaned}`;
     if (prefetchCache.has(cacheKey)) return prefetchCache.get(cacheKey);
-    const job = synthesize(cleaned, { ...opts, voice, cacheKey, useCache: true });
+    const job = synthesize(cleaned, { ...opts, voice, speed, cacheKey, useCache: true });
     prefetchCache.set(cacheKey, job);
     return job;
+  }
+
+  /** Kick synthesis for the next N lines so playback rarely waits on the worker. */
+  function prefetchAhead(items, opts = {}) {
+    const depth = Math.max(1, opts.depth || 4);
+    const list = Array.isArray(items) ? items.slice(0, depth) : [];
+    return list.map((item) => {
+      if (!item?.text) return Promise.resolve(null);
+      return prefetch(item.text, {
+        voice: item.voice,
+        speed: item.speed ?? opts.speed,
+        cacheKey: item.cacheKey,
+      }).catch(() => null);
+    });
   }
 
   function getAudioContext(ctx) {
@@ -260,20 +291,24 @@
 
   async function speak(text, opts = {}) {
     const voice = resolveVoice(opts.voice);
-    const cacheKey = opts.cacheKey || `${voice}::${String(text || '').trim()}`;
+    const speed = typeof opts.speed === 'number' ? opts.speed : DEFAULT_SPEED;
+    const cacheKey = opts.cacheKey || `${voice}::${speed.toFixed(2)}::${String(text || '').trim()}`;
     let result;
     if (prefetchCache.has(cacheKey)) {
       result = await prefetchCache.get(cacheKey);
       prefetchCache.delete(cacheKey);
     } else {
-      result = await synthesize(text, { ...opts, voice, cacheKey });
+      result = await synthesize(text, { ...opts, voice, speed, cacheKey });
     }
     if (opts.prefetchNext?.text) {
       prefetch(opts.prefetchNext.text, {
         voice: opts.prefetchNext.voice || voice,
-        speed: opts.prefetchNext.speed || opts.speed,
+        speed: opts.prefetchNext.speed || speed,
         cacheKey: opts.prefetchNext.cacheKey,
       }).catch(() => {});
+    }
+    if (Array.isArray(opts.prefetchAhead) && opts.prefetchAhead.length) {
+      prefetchAhead(opts.prefetchAhead, { speed, depth: opts.prefetchAhead.length });
     }
     return playAudioData(result, opts);
   }
@@ -285,7 +320,10 @@
     FEMALE_VOICES: FEMALE,
     MALE_VOICES: MALE,
     LEGACY_VOICE_MAP,
+    DEFAULT_SPEED,
     getStatus: () => status,
+    getBackend: () => backend,
+    getStatusDetail: () => api._lastStatusDetail || '',
     getLastError: () => lastError,
     isReady: () => status === 'ready',
     listVoices: () => voices.slice(),
@@ -295,10 +333,12 @@
     ensureReady,
     synthesize,
     prefetch,
+    prefetchAhead,
     speak,
     playAudioData,
     stop,
-    warm: () => ensureReady(),
+    warm: () => ensureReady({ device: 'auto' }),
+    _lastStatusDetail: '',
   };
 
   global.GGG_KOKORO = api;

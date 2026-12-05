@@ -31,7 +31,7 @@
       <h2>Quests</h2>
       <p>Main: shut down the Necromantic Relay and end NecroGenesis. Sides borrow structures from Giant Slayer, Frozen Flame, Star Wars rebel/Force beats, Runelords, Kingmaker, Crimson Throne, Iron Gods, Wrath of the Righteous, and Skull &amp; Shackles — all rewritten into MoonRock lore.</p>
       <h2>Audio</h2>
-      <p>Speech uses shared Kokoro 82M (<code>games/_shared/kokoro-tts.js</code>). The next line is prefetched while the current line speaks. First run downloads the model; later plays reuse the browser cache.</p>
+      <p>Speech uses shared Kokoro 82M (<code>games/_shared/kokoro-tts.js</code>). The engine prefers <strong>WebGPU + fp32</strong> for much faster generation (falls back to WASM q8). Several upcoming lines are prefetched while the current line plays, and speech rate is slightly brisk. First run downloads the model; later plays reuse the browser cache.</p>
     </section>
   </main>
   <script src="../_shared/game-select.js" defer></script>
